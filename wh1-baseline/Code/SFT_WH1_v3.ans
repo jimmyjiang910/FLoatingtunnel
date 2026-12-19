@@ -1,0 +1,993 @@
+! ============================================================================
+!  悬浮隧道管体波流耦合动力响应 —— 2直2斜 基准工况主程序 (v3)
+!  --------------------------------------------------------------------------
+!  用途：一次运行完成 建模 → 静力 → 预应力模态 → 瑞利阻尼 → 25 周期瞬态
+!         → 数据导出(CSV) → 云图与时程图(PNG)
+!
+!  使用：ANSYS Mechanical APDL 中 File > Read Input from... 选择本文件；
+!        或命令行  ansys -b -i SFT_WH1_v3.ans -o out.txt
+!        所有输出写到"当前工作目录"，建议单独建一个运行文件夹。
+!
+!  说明：已包含附加质量(MASS21, Ca=1.0, 仅横向 Y/Z)；
+!        2直2斜 = 每站 2 根竖缆(TH_2=90) + 2 根斜缆(TH_1=45)。
+!
+!  输出文件（全部写到当前工作目录）：
+!    summary.csv      工况参数、静位移、模态频率、瑞利阻尼
+!    hist_mid.csv     跨中与四分点位移时程
+!    hist_cable.csv   最不利斜缆/竖缆轴力时程
+!    env_nodes.csv    管体节点沿程位移包络 (X, UY, UZ)
+!    env_elems.csv    管体单元沿程内力包络 (My/Mz/Qy/Qz/N/Mx)
+!    env_cables.csv   各根缆索轴力极值
+!    shape_peak.csv   UZ 峰值时刻的变形形状 (X, UY, UZ)
+!    elem_static.csv  静力步的单元内力（用于静/动分解）
+!    SFT_WH1000.png 起  7 张图，顺序为：跨中位移时程 / UY 包络 / UZ 包络 /
+!                    Mz 包络 / My 包络 / Qy 包络 / 缆力包络
+!                    （批处理下 ANSYS 只能按作业名自动编号，标题已画在图内）
+!                    想在屏幕上边算边看，把 /SHOW,PNG 那一行注释掉即可。
+! ============================================================================
+
+FINISH
+/CLEAR,NOSTART
+/FILNAME,SFT_WH1
+/PREP7
+
+! ============================================================================
+!  【一】参数区：要改工况，只改这一段
+! ============================================================================
+LT     = 5000      ! 隧道总长 (m)
+BWR    = 1.1       ! 浮重比 = 浮力/管体自重
+TH_1   = 45        ! 第1类缆索(斜缆)倾角，相对水平面 (deg)
+TH_2   = 90        ! 第2类缆索(竖缆)倾角 (deg)
+TH_3   = 60        ! 缆索安装角 (deg)
+Hwave  = 1.5       ! 波高 (m)
+Twave  = 8         ! 波浪周期 (s)
+Uc     = 0         ! 流速 (m/s)
+TPER   = 25        ! 瞬态计算总时长 = TPER 个波浪周期
+DTDIV  = 40        ! 时间步长 = Twave/DTDIV
+TSTART = 3         ! 统计起始时刻 = TSTART 个周期之后
+CA     = 1.0       ! 附加质量系数
+NMODE  = 20        ! 提取模态阶数
+XI     = 0.05      ! 目标阻尼比
+ENVSTR = 2         ! 包络统计步长(每 ENVSTR 步取一次，1=不跳过)
+DOFIG  = 1         ! 1=输出 PNG 图，0=只输出数据
+
+! ---------- 固定几何参数 ----------
+R1 = 6.5           ! 内半径 (m)
+R2 = 7.5           ! 外半径 (m)
+R3 = 0.1235        ! 斜缆半径 (m)
+R4 = 0.1235        ! 竖缆半径 (m)
+LS = 100           ! 管体节点间距 (m)
+D0 = 15            ! 每 100 m 划分单元数
+HT = 100           ! 水深 (m)
+HS = 40            ! 管体中心埋深 (m)
+
+! ---------- 常数 ----------
+PI        = 3.1415926
+rho_water = 1025
+g         = 9.81
+Cd        = 0.7
+Cm        = 2.0
+rho_steel = 7937
+
+S1 = PI*(R2**2-R1**2)
+S2 = PI*R2**2
+S3 = PI*R3**2
+S4 = PI*R4**2
+N  = LT/LS
+
+! ---------- 波流参数 ----------
+omega      = 2*PI/Twave
+kwave      = omega**2/g
+att_exp    = EXP(kwave*(-HS))
+umax_surf  = PI*Hwave/Twave
+umax_tun   = umax_surf*att_exp
+amax_tun   = omega*umax_tun
+D_out      = 2*R2
+A_mor      = 0.5*Cd*rho_water*D_out
+B_mor      = Cm*rho_water*(PI*D_out**2/4)
+
+t_end = TPER*Twave
+dt    = Twave/DTDIV
+nstep = NINT(t_end/dt)
+
+! ============================================================================
+!  【二】几何建模
+! ============================================================================
+*AFUN,DEG
+LL = HT-HS-R2*cos(TH_3)
+
+! ---------- 管体 (BEAM188) ----------
+ET,1,BEAM188
+MP,EX,1,3.45e10
+MP,PRXY,1,0.2
+rho_pipe = rho_water*S2/(BWR*S1)
+MP,DENS,1,rho_pipe
+SECTYPE,1,BEAM,CTUBE,,0
+SECDATA,R1,R2,20
+
+*DO,i,1,N+1
+    K,i, LS*(i-1), -HS, 0
+*ENDDO
+*DO,i,1,N
+    L,i,i+1
+*ENDDO
+ALLSEL
+LATT,1,,1,,,,1
+LESIZE,ALL,,,D0
+LMESH,ALL
+
+! ---------- 刚臂 (BEAM188, 无质量) ----------
+ET,2,BEAM188
+MP,EX,2,3.45e13
+MP,PRXY,2,0.2
+MP,DENS,2,0
+SECTYPE,2,BEAM,CSOLID,,0
+SECDATA,0.1
+
+n_bent = 0
+*DO,i,1,N/2
+    K,i+100, LS*(2*i-1), -HS-R2*cos(TH_3),  R2*SIN(TH_3)
+    K,i+200, LS*(2*i-1), -HS-R2*cos(TH_3), -R2*SIN(TH_3)
+    n_bent = n_bent+1
+*ENDDO
+*DO,i,1,N/2
+    L,i+100,i+200
+*ENDDO
+LSEL,S,LOC,Y,-HS-0.1,-HS+0.1
+LSEL,INVE
+LATT,2,,2,,,,2
+LESIZE,ALL,,,1
+LMESH,ALL
+
+! ---------- 斜缆 (LINK180, 只受拉) ----------
+ET,3,LINK180
+MP,EX,3,2.10e11
+MP,PRXY,3,0.27
+MP,DENS,3,rho_steel
+SECTYPE,3,LINK
+SECDATA,S3
+SECCONTROL,,1
+
+*DO,i,1,N/2
+    K,i+1000, LS*(2*i-1), -HT,  R2*SIN(TH_3)+LL/TAN(TH_1)
+    K,i+2000, LS*(2*i-1), -HT, -R2*SIN(TH_3)-LL/TAN(TH_1)
+*ENDDO
+*DO,i,1,N/2
+    L,i+1000,i+100
+    L,i+2000,i+200
+*ENDDO
+ALLSEL
+LSEL,U,TYPE,,1,2
+LATT,3,,3,,,,3
+LESIZE,ALL,,,1
+LMESH,ALL
+
+! ---------- 竖缆 (LINK180, 只受拉) ----------
+ET,4,LINK180
+MP,EX,4,2.10e11
+MP,PRXY,4,0.27
+MP,DENS,4,rho_steel
+SECTYPE,4,LINK
+SECDATA,S4
+SECCONTROL,,1
+
+*DO,i,1,N/2
+    K,i+3000, LS*(2*i-1), -HT,  R2*SIN(TH_3)+LL/TAN(TH_2)
+    K,i+4000, LS*(2*i-1), -HT, -R2*SIN(TH_3)-LL/TAN(TH_2)
+*ENDDO
+*DO,i,1,N/2
+    L,i+3000,i+100
+    L,i+4000,i+200
+*ENDDO
+ALLSEL
+LSEL,U,TYPE,,1,3
+LATT,4,,4,,,,4
+LESIZE,ALL,,,1
+LMESH,ALL
+
+! ---------- 边界条件 ----------
+KSEL,S,,,1
+KSEL,A,,,N+1
+NSLK
+D,ALL,ALL,0
+NSEL,S,LOC,Y,-HT-1,-HT+1
+D,ALL,ALL,0
+ALLSEL
+
+! ---------- 管体中心与刚臂刚性连接 (MPC184) ----------
+ET,5,MPC184
+KEYOPT,5,1,1
+KEYOPT,5,2,0
+TYPE,5
+MAT,2
+*DO,i,1,N/2
+    *GET,n_center,KP,2*i,ATTR,NODE
+    *GET,n_side1, KP,i+100,ATTR,NODE
+    *GET,n_side2, KP,i+200,ATTR,NODE
+    E,n_center,n_side1
+    E,n_center,n_side2
+*ENDDO
+ALLSEL,ALL
+
+! ============================================================================
+!  【三】荷载参数
+! ============================================================================
+W_pipe   = rho_pipe*g*S1*LT
+Fnet_N   = (BWR-1)*W_pipe
+Lc_1     = LL/SIN(TH_1)
+Lc_2     = LL/SIN(TH_2)
+Wc_sub   = (rho_steel-rho_water)*g*(2*S3*Lc_1+2*S4*Lc_2)*n_bent
+q_buoy   = (Fnet_N-Wc_sub)/LT
+
+! 管体节点组件
+ESEL,S,TYPE,,1
+NSLE,S
+CM,TUNNEL_NODES,NODE
+*GET,Nnode_tunnel,NODE,0,COUNT
+Le_tunnel = LT/(Nnode_tunnel-1)
+
+! 中跨节点
+ALLSEL,ALL
+NSEL,S,LOC,X,LT/2-0.1,LT/2+0.1
+NSEL,R,LOC,Y,-HS-0.1,-HS+0.1
+NSEL,R,LOC,Z,-0.1,0.1
+*GET,N_MID,NODE,0,NUM,MIN
+CM,MID_NODE,NODE
+ALLSEL,ALL
+*IF,N_MID,LE,0,THEN
+    /COM,ERROR: 未找到中跨节点
+    *ABORT
+*ENDIF
+
+! ============================================================================
+!  【四】附加质量 (MASS21, 仅 Y/Z)
+! ============================================================================
+ET,6,MASS21
+m_add  = CA*rho_water*S2
+m_node = m_add*Le_tunnel
+R,6,0,m_node,m_node
+R,7,0,0.5*m_node,0.5*m_node
+
+TYPE,6
+MAT,1
+CMSEL,S,TUNNEL_NODES
+NSEL,U,LOC,X,-0.001,0.001
+NSEL,U,LOC,X,LT-0.001,LT+0.001
+REAL,6
+*GET,nmin,NODE,0,NUM,MIN
+*GET,nmax,NODE,0,NUM,MAX
+*DO,nd,nmin,nmax
+    *IF,NSEL(nd),EQ,1,THEN
+        E,nd
+    *ENDIF
+*ENDDO
+
+CMSEL,S,TUNNEL_NODES
+NSEL,R,LOC,X,-0.001,0.001
+NSEL,A,LOC,X,LT-0.001,LT+0.001
+REAL,7
+*GET,nmin,NODE,0,NUM,MIN
+*GET,nmax,NODE,0,NUM,MAX
+*DO,nd,nmin,nmax
+    *IF,NSEL(nd),EQ,1,THEN
+        E,nd
+    *ENDIF
+*ENDDO
+ALLSEL,ALL
+
+! ============================================================================
+!  【五】静力平衡
+! ============================================================================
+/SOLU
+ANTYPE,STATIC
+NLGEOM,ON
+KBC,0
+AUTOTS,ON
+NSUBST,20,100,1
+TIME,1.0
+RESCONTROL,DEFINE,LAST,LAST
+OUTRES,ALL,LAST
+ALLSEL,ALL
+FDELE,ALL,ALL
+
+CMSEL,S,TUNNEL_NODES
+NSEL,U,LOC,X,-0.001,0.001
+NSEL,U,LOC,X,LT-0.001,LT+0.001
+F,ALL,FY,q_buoy*Le_tunnel
+
+CMSEL,S,TUNNEL_NODES
+NSEL,R,LOC,X,-0.001,0.001
+F,ALL,FY,0.5*q_buoy*Le_tunnel
+
+CMSEL,S,TUNNEL_NODES
+NSEL,R,LOC,X,LT-0.001,LT+0.001
+F,ALL,FY,0.5*q_buoy*Le_tunnel
+
+ALLSEL,ALL
+SOLVE
+FINISH
+
+/POST1
+SET,LAST
+ALLSEL,ALL
+*GET,UY_MID_ST,NODE,N_MID,U,Y
+*GET,UZ_MID_ST,NODE,N_MID,U,Z
+FINISH
+
+! ============================================================================
+!  【六】预应力模态 + 瑞利阻尼
+! ============================================================================
+/SOLU
+ANTYPE,STATIC,RESTART,,,PERTURB
+PERTURB,MODAL,,,PARKEEP
+SOLVE,ELFORM
+MODOPT,LANB,NMODE
+MXPAND,NMODE,,,YES
+OUTRES,ALL,ALL
+SOLVE
+
+*DIM,freq_hz,ARRAY,NMODE
+*DO,im,1,NMODE
+    *GET,freq_hz(im),MODE,im,FREQ
+*ENDDO
+
+fw      = 1/Twave
+ww      = 2*PI*fw
+w1      = 2*PI*freq_hz(1)
+
+*IF,ww,LT,w1,THEN
+    w_lo = ww
+*ELSE
+    w_lo = w1
+*ENDIF
+
+f_hi = 5*fw
+mode_hi = 1
+*DO,im,1,NMODE
+    *IF,freq_hz(im),LE,f_hi,THEN
+        mode_hi = im
+    *ENDIF
+*ENDDO
+*IF,freq_hz(1),GT,f_hi,THEN
+    w_hi = w1
+*ELSE
+    w_hi = 2*PI*freq_hz(mode_hi)
+*ENDIF
+*IF,w_hi,LE,w_lo,THEN
+    w_hi = 2*PI*freq_hz(NMODE)
+*ENDIF
+
+alpha_ray = 2*XI*w_lo*w_hi/(w_lo+w_hi)
+beta_ray  = 2*XI/(w_lo+w_hi)
+FINISH
+
+! ============================================================================
+!  【七】瞬态分析
+! ============================================================================
+/SOLU
+ANTYPE,TRANS
+TRNOPT,FULL
+NLGEOM,ON
+KBC,0
+
+TIMINT,OFF
+ALPHAD,0
+BETAD,0
+ALLSEL,ALL
+FDELE,ALL,ALL
+
+CMSEL,S,TUNNEL_NODES
+NSEL,U,LOC,X,-0.001,0.001
+NSEL,U,LOC,X,LT-0.001,LT+0.001
+F,ALL,FY,q_buoy*Le_tunnel
+CMSEL,S,TUNNEL_NODES
+NSEL,R,LOC,X,-0.001,0.001
+F,ALL,FY,0.5*q_buoy*Le_tunnel
+CMSEL,S,TUNNEL_NODES
+NSEL,R,LOC,X,LT-0.001,LT+0.001
+F,ALL,FY,0.5*q_buoy*Le_tunnel
+ALLSEL,ALL
+
+KBC,0
+TIME,2.1
+AUTOTS,ON
+NSUBST,20,100,1
+OUTRES,ERASE
+OUTRES,ALL,LAST
+SOLVE
+
+KBC,1
+AUTOTS,OFF
+TIME,2.2
+NSUBST,2,2,2
+SOLVE
+
+TIMINT,ON
+KBC,0
+ALPHAD,alpha_ray
+BETAD,beta_ray
+AUTOTS,ON
+DELTIM,dt,dt/10,dt,OFF
+OUTRES,ALL,ALL
+
+! 波浪力时间表
+*AFUN,RAD
+*DIM,time_arr,ARRAY,nstep
+*DIM,FY_arr,ARRAY,nstep
+*DIM,FZ_arr,ARRAY,nstep
+*DO,i,1,nstep
+    t = i*dt
+    time_arr(i) = t
+    ph = omega*t
+    vz = umax_tun*COS(ph)+Uc
+    vy = umax_tun*SIN(ph)
+    az = omega*umax_tun*SIN(ph)
+    ay = -omega*umax_tun*COS(ph)
+    vn = SQRT(vy**2+vz**2)
+    FZ_arr(i) = A_mor*vn*vz + B_mor*az
+    FY_arr(i) = A_mor*vn*vy + B_mor*ay
+*ENDDO
+
+*DO,it,1,nstep
+    TIME,2.2+time_arr(it)
+    qz = FZ_arr(it)
+    qy = q_buoy + FY_arr(it)
+
+    CMSEL,S,TUNNEL_NODES
+    NSEL,U,LOC,X,-0.001,0.001
+    NSEL,U,LOC,X,LT-0.001,LT+0.001
+    F,ALL,FZ,qz*Le_tunnel
+    F,ALL,FY,qy*Le_tunnel
+
+    CMSEL,S,TUNNEL_NODES
+    NSEL,R,LOC,X,-0.001,0.001
+    F,ALL,FZ,0.5*qz*Le_tunnel
+    F,ALL,FY,0.5*qy*Le_tunnel
+
+    CMSEL,S,TUNNEL_NODES
+    NSEL,R,LOC,X,LT-0.001,LT+0.001
+    F,ALL,FZ,0.5*qz*Le_tunnel
+    F,ALL,FY,0.5*qy*Le_tunnel
+
+    ALLSEL,ALL
+    SOLVE
+*ENDDO
+FINISH
+
+! ============================================================================
+!  【八】后处理：数据导出
+! ============================================================================
+t_skip = 2.2 + TSTART*Twave
+nset   = nstep + 2
+
+/POST1
+SET,LAST
+ALLSEL,ALL
+
+! 关键节点
+NSEL,S,LOC,X,LT/2-5,LT/2+5
+NSEL,R,LOC,Y,-HS-0.1,-HS+0.1
+NSEL,R,LOC,Z,-0.1,0.1
+*GET,n_mid,NODE,0,NUM,MIN
+NSEL,S,LOC,X,LT/4-5,LT/4+5
+NSEL,R,LOC,Y,-HS-0.1,-HS+0.1
+*GET,n_q1,NODE,0,NUM,MIN
+NSEL,S,LOC,X,3*LT/4-5,3*LT/4+5
+NSEL,R,LOC,Y,-HS-0.1,-HS+0.1
+*GET,n_q3,NODE,0,NUM,MIN
+
+! 数组
+ALLSEL,ALL
+ESEL,S,TYPE,,1
+NSLE,S
+*GET,Nn,NODE,0,COUNT
+*DIM,XN,ARRAY,Nn
+*DIM,CUY,ARRAY,Nn
+*DIM,CUZ,ARRAY,Nn
+*DIM,UYMAX,ARRAY,Nn
+*DIM,UYMIN,ARRAY,Nn
+*DIM,UZMAX,ARRAY,Nn
+*DIM,UZMIN,ARRAY,Nn
+*VGET,XN(1),NODE,0,LOC,X
+
+ALLSEL,ALL
+ESEL,S,TYPE,,1
+*GET,Ne,ELEM,0,COUNT
+*GET,emin,ELEM,0,NUM,MIN
+*DIM,XE,ARRAY,Ne
+*DIM,EMYMAX,ARRAY,Ne
+*DIM,EMYMIN,ARRAY,Ne
+*DIM,EMZMAX,ARRAY,Ne
+*DIM,EMZMIN,ARRAY,Ne
+*DIM,EQYMAX,ARRAY,Ne
+*DIM,EQYMIN,ARRAY,Ne
+*DIM,EQZMAX,ARRAY,Ne
+*DIM,EQZMIN,ARRAY,Ne
+*DIM,ENXMAX,ARRAY,Ne
+*DIM,ENXMIN,ARRAY,Ne
+*DIM,EMXMAX,ARRAY,Ne
+*DIM,EMXMIN,ARRAY,Ne
+*VGET,XE(1),ELEM,0,CENT,X
+
+ESEL,S,TYPE,,3
+*GET,Nc3,ELEM,0,COUNT
+*GET,e3min,ELEM,0,NUM,MIN
+ESEL,S,TYPE,,4
+*GET,Nc4,ELEM,0,COUNT
+*GET,e4min,ELEM,0,NUM,MIN
+*DIM,EF3MAX,ARRAY,Nc3
+*DIM,EF3MIN,ARRAY,Nc3
+*DIM,EF4MAX,ARRAY,Nc4
+*DIM,EF4MIN,ARRAY,Nc4
+*DO,k,1,Nc3
+    EF3MAX(k) = -1e30
+    EF3MIN(k) =  1e30
+*ENDDO
+*DO,k,1,Nc4
+    EF4MAX(k) = -1e30
+    EF4MIN(k) =  1e30
+*ENDDO
+
+! ---------- 沿时程统计包络 ----------
+first  = 1
+firstE = 1
+ic     = 0
+uy_pk  = -1e30
+iset_uy = 3
+uz_pk  = 0
+t_uy_pk = t_skip
+t_uz_pk = t_skip
+iset_uz = 3
+*DO,iset,3,nset
+    SET,iset
+    *GET,tset,ACTIVE,0,SET,TIME
+    *IF,tset,GE,t_skip,THEN
+        ALLSEL,ALL
+        *GET,uy_n,NODE,n_mid,U,Y
+        *GET,uz_n,NODE,n_mid,U,Z
+        *IF,uy_n,GT,uy_pk,THEN
+            uy_pk = uy_n
+            t_uy_pk = tset
+            iset_uy = iset
+        *ENDIF
+        *IF,ABS(uz_n),GT,uz_pk,THEN
+            uz_pk = ABS(uz_n)
+            t_uz_pk = tset
+            iset_uz = iset
+        *ENDIF
+
+        ic = ic+1
+        *IF,ic,GT,ENVSTR,THEN
+            ic = 1
+        *ENDIF
+
+        *IF,ic,EQ,1,THEN
+            ! ---- 节点位移包络 ----
+            ALLSEL,ALL
+            ESEL,S,TYPE,,1
+            NSLE,S
+            *VGET,CUY(1),NODE,0,U,Y
+            *VGET,CUZ(1),NODE,0,U,Z
+            *IF,first,EQ,1,THEN
+                *VGET,UYMAX(1),NODE,0,U,Y
+                *VGET,UYMIN(1),NODE,0,U,Y
+                *VGET,UZMAX(1),NODE,0,U,Z
+                *VGET,UZMIN(1),NODE,0,U,Z
+                first = 0
+            *ELSE
+                *VOPER,UYMAX(1),UYMAX(1),MAX,CUY(1)
+                *VOPER,UYMIN(1),UYMIN(1),MIN,CUY(1)
+                *VOPER,UZMAX(1),UZMAX(1),MAX,CUZ(1)
+                *VOPER,UZMIN(1),UZMIN(1),MIN,CUZ(1)
+            *ENDIF
+
+            ! ---- 单元内力包络 ----
+            ALLSEL,ALL
+            ESEL,S,TYPE,,1
+            ETABLE,ERAS
+            ETABLE,MIY,SMISC,2
+            ETABLE,MIZ,SMISC,3
+            ETABLE,QIY,SMISC,6
+            ETABLE,QIZ,SMISC,5
+            ETABLE,AXI,SMISC,1
+            ETABLE,TOR,SMISC,4
+            *DO,e,1,Ne
+                en = emin+e-1
+                *GET,vmy,ELEM,en,ETAB,MIY
+                *GET,vmz,ELEM,en,ETAB,MIZ
+                *GET,vqy,ELEM,en,ETAB,QIY
+                *GET,vqz,ELEM,en,ETAB,QIZ
+                *GET,vnx,ELEM,en,ETAB,AXI
+                *GET,vmx,ELEM,en,ETAB,TOR
+                *IF,firstE,EQ,1,THEN
+                    EMYMAX(e) = vmy
+                    EMYMIN(e) = vmy
+                    EMZMAX(e) = vmz
+                    EMZMIN(e) = vmz
+                    EQYMAX(e) = vqy
+                    EQYMIN(e) = vqy
+                    EQZMAX(e) = vqz
+                    EQZMIN(e) = vqz
+                    ENXMAX(e) = vnx
+                    ENXMIN(e) = vnx
+                    EMXMAX(e) = vmx
+                    EMXMIN(e) = vmx
+                *ELSE
+                    *IF,vmy,GT,EMYMAX(e),THEN
+                        EMYMAX(e) = vmy
+                    *ENDIF
+                    *IF,vmy,LT,EMYMIN(e),THEN
+                        EMYMIN(e) = vmy
+                    *ENDIF
+                    *IF,vmz,GT,EMZMAX(e),THEN
+                        EMZMAX(e) = vmz
+                    *ENDIF
+                    *IF,vmz,LT,EMZMIN(e),THEN
+                        EMZMIN(e) = vmz
+                    *ENDIF
+                    *IF,vqy,GT,EQYMAX(e),THEN
+                        EQYMAX(e) = vqy
+                    *ENDIF
+                    *IF,vqy,LT,EQYMIN(e),THEN
+                        EQYMIN(e) = vqy
+                    *ENDIF
+                    *IF,vqz,GT,EQZMAX(e),THEN
+                        EQZMAX(e) = vqz
+                    *ENDIF
+                    *IF,vqz,LT,EQZMIN(e),THEN
+                        EQZMIN(e) = vqz
+                    *ENDIF
+                    *IF,vnx,GT,ENXMAX(e),THEN
+                        ENXMAX(e) = vnx
+                    *ENDIF
+                    *IF,vnx,LT,ENXMIN(e),THEN
+                        ENXMIN(e) = vnx
+                    *ENDIF
+                    *IF,vmx,GT,EMXMAX(e),THEN
+                        EMXMAX(e) = vmx
+                    *ENDIF
+                    *IF,vmx,LT,EMXMIN(e),THEN
+                        EMXMIN(e) = vmx
+                    *ENDIF
+                *ENDIF
+            *ENDDO
+            firstE = 0
+
+            ! ---- 缆索轴力包络 ----
+            ALLSEL,ALL
+            ESEL,S,TYPE,,3
+            ETABLE,ERAS
+            ETABLE,CF,SMISC,1
+            *DO,k,1,Nc3
+                en = e3min+k-1
+                *GET,fv,ELEM,en,ETAB,CF
+                *IF,fv,GT,EF3MAX(k),THEN
+                    EF3MAX(k) = fv
+                *ENDIF
+                *IF,fv,LT,EF3MIN(k),THEN
+                    EF3MIN(k) = fv
+                *ENDIF
+            *ENDDO
+            ESEL,S,TYPE,,4
+            ETABLE,ERAS
+            ETABLE,CF,SMISC,1
+            *DO,k,1,Nc4
+                en = e4min+k-1
+                *GET,fv,ELEM,en,ETAB,CF
+                *IF,fv,GT,EF4MAX(k),THEN
+                    EF4MAX(k) = fv
+                *ENDIF
+                *IF,fv,LT,EF4MIN(k),THEN
+                    EF4MIN(k) = fv
+                *ENDIF
+            *ENDDO
+        *ENDIF
+    *ENDIF
+*ENDDO
+
+! ---------- 峰值时刻变形形状 shape_peak.csv ----------
+ALLSEL,ALL
+ESEL,S,TYPE,,1
+NSLE,S
+*GET,Ns,NODE,0,COUNT
+*DIM,SUY,ARRAY,Ns
+*DIM,SUZ,ARRAY,Ns
+*DIM,SX,ARRAY,Ns
+*VGET,SX(1),NODE,0,LOC,X
+SET,iset_uz
+ALLSEL,ALL
+ESEL,S,TYPE,,1
+NSLE,S
+*VGET,SUY(1),NODE,0,U,Y
+*VGET,SUZ(1),NODE,0,U,Z
+*CFOPEN,shape_peak,csv
+*VWRITE,'X','UY','UZ'
+(A10,',',A12,',',A12)
+*DO,i,1,Ns
+    PX = SX(i)
+    Q1 = SUY(i)
+    Q2 = SUZ(i)
+    *VWRITE,PX,Q1,Q2
+    (F12.4,',',F14.7,',',F14.7)
+*ENDDO
+*CFCLOS
+
+! ---------- 静力内力 elem_static.csv（用于静/动分解） ----------
+SET,2
+ALLSEL,ALL
+ESEL,S,TYPE,,1
+ETABLE,ERAS
+ETABLE,MIZ,SMISC,3
+ETABLE,MIY,SMISC,2
+ETABLE,AXI,SMISC,1
+ETABLE,TOR,SMISC,4
+*CFOPEN,elem_static,csv
+*VWRITE,'X','MZ','MY','N','MX'
+(A10,',',A12,',',A12,',',A12,',',A12)
+*DO,e,1,Ne
+    XX = XE(e)
+    *GET,vz,ELEM,emin+e-1,ETAB,MIZ
+    *GET,vy,ELEM,emin+e-1,ETAB,MIY
+    *GET,vn,ELEM,emin+e-1,ETAB,AXI
+    *GET,vx,ELEM,emin+e-1,ETAB,TOR
+    *VWRITE,XX,vz,vy,vn,vx
+    (F12.4,',',E14.6,',',E14.6,',',E14.6,',',E14.6)
+*ENDDO
+*CFCLOS
+
+! ---------- summary.csv ----------
+SET,2
+ALLSEL,ALL
+NSEL,S,LOC,X,LT/2-0.1,LT/2+0.1
+NSEL,R,LOC,Y,-HS-0.1,-HS+0.1
+*GET,NN_ST,NODE,0,NUM,MIN
+*GET,UYS,NODE,NN_ST,U,Y
+*GET,UZS,NODE,NN_ST,U,Z
+F1 = freq_hz(1)
+F10 = freq_hz(10)
+*CFOPEN,summary,csv
+*VWRITE,'CASE','LT','BWR','TH1','TH2','Hwave','Twave','Uc','TPER','DTDIV'
+(A6,',',A8,',',A6,',',A6,',',A6,',',A8,',',A8,',',A6,',',A6,',',A6)
+*VWRITE,'WH1',LT,BWR,TH_1,TH_2,Hwave,Twave,Uc,TPER,DTDIV
+(A6,',',F8.1,',',F6.2,',',F6.1,',',F6.1,',',F8.2,',',F8.2,',',F6.2,',',F6.1,',',F6.1)
+*VWRITE,'CA','rho_pipe','q0_N_m','q_stat','UY_st','UZ_st','f1_Hz','f10_Hz','alpha','beta'
+(A8,',',A10,',',A10,',',A12,',',A12,',',A12,',',A10,',',A10,',',A10,',',A10)
+*VWRITE,CA,rho_pipe,(Fnet_N/LT),q_buoy,UYS,UZS,F1,F10,alpha_ray,beta_ray
+(F6.2,',',F10.4,',',F12.4,',',F12.4,',',F12.6,',',F12.6,',',F10.5,',',F10.5,',',F12.6,',',F12.6)
+*VWRITE,'nstep','Nnode','Nelem','ENVSTR'
+(A8,',',A10,',',A10,',',A10)
+*VWRITE,nstep,Nn,Ne,ENVSTR
+(F8.0,',',F10.0,',',F10.0,',',F10.0)
+*CFCLOS
+
+! ---------- env_nodes.csv ----------
+ALLSEL,ALL
+*CFOPEN,env_nodes,csv
+*VWRITE,'X','UY_max','UY_min','UZ_max','UZ_min'
+(A10,',',A14,',',A14,',',A14,',',A14)
+*DO,i,1,Nn
+    XX = XN(i)
+    A1 = UYMAX(i)
+    A2 = UYMIN(i)
+    A3 = UZMAX(i)
+    A4 = UZMIN(i)
+    *VWRITE,XX,A1,A2,A3,A4
+    (F12.4,',',F14.7,',',F14.7,',',F14.7,',',F14.7)
+*ENDDO
+*CFCLOS
+
+! ---------- env_elems.csv ----------
+ALLSEL,ALL
+*CFOPEN,env_elems,csv
+*VWRITE,'X','MY_max','MY_min','MZ_max','MZ_min','QY_max','QY_min','QZ_max','QZ_min','N_max','N_min','MX_max','MX_min'
+(A10,',',A14,',',A14,',',A14,',',A14,',',A14,',',A14,',',A14,',',A14,',',A14,',',A14,',',A14,',',A14)
+*DO,i,1,Ne
+    XX = XE(i)
+    B1 = EMYMAX(i)
+    B2 = EMYMIN(i)
+    B3 = EMZMAX(i)
+    B4 = EMZMIN(i)
+    B5 = EQYMAX(i)
+    B6 = EQYMIN(i)
+    B7 = EQZMAX(i)
+    B8 = EQZMIN(i)
+    B9 = ENXMAX(i)
+    B10 = ENXMIN(i)
+    B11 = EMXMAX(i)
+    B12 = EMXMIN(i)
+    *VWRITE,XX,B1,B2,B3,B4,B5,B6,B7,B8,B9,B10,B11,B12
+    (F12.4,',',E14.6,',',E14.6,',',E14.6,',',E14.6,',',E14.6,',',E14.6,',',E14.6,',',E14.6,',',E14.6,',',E14.6,',',E14.6,',',E14.6)
+*ENDDO
+*CFCLOS
+
+! ---------- env_cables.csv ----------
+ALLSEL,ALL
+*CFOPEN,env_cables,csv
+*VWRITE,'type','elem','F_max','F_min'
+(A10,',',A10,',',A14,',',A14)
+*DO,k,1,Nc3
+    ENK = e3min+k-1
+    FM  = EF3MAX(k)
+    FN  = EF3MIN(k)
+    *VWRITE,'DIAG',ENK,FM,FN
+    (A10,',',F10.0,',',E14.6,',',E14.6)
+*ENDDO
+*DO,k,1,Nc4
+    ENK = e4min+k-1
+    FM  = EF4MAX(k)
+    FN  = EF4MIN(k)
+    *VWRITE,'VERT',ENK,FM,FN
+    (A10,',',F10.0,',',E14.6,',',E14.6)
+*ENDDO
+*CFCLOS
+
+! 找最不利缆索（最大张力）
+i3max = 1
+*DO,k,2,Nc3
+    *IF,EF3MAX(k),GT,EF3MAX(i3max),THEN
+        i3max = k
+    *ENDIF
+*ENDDO
+i4max = 1
+*DO,k,2,Nc4
+    *IF,EF4MAX(k),GT,EF4MAX(i4max),THEN
+        i4max = k
+    *ENDIF
+*ENDDO
+e_w3 = e3min+i3max-1
+e_w4 = e4min+i4max-1
+*STATUS,e_w3
+*STATUS,e_w4
+
+! ---------- 时程 (POST26) ----------
+FINISH
+/POST26
+NUMVAR,20
+XVAR,1
+NSOL,2,n_mid,U,Y,UY_MID
+NSOL,3,n_mid,U,Z,UZ_MID
+NSOL,4,n_q1,U,Y,UY_Q1
+NSOL,5,n_q3,U,Y,UY_Q3
+ESOL,6,e_w3,,SMISC,1,FD_W
+ESOL,7,e_w4,,SMISC,1,FV_W
+STORE,NEW
+
+*DIM,TARR,ARRAY,nset
+*DIM,VMID,ARRAY,nset
+*DIM,WMID,ARRAY,nset
+*DIM,VQ1,ARRAY,nset
+*DIM,VQ3,ARRAY,nset
+*DIM,VFD,ARRAY,nset
+*DIM,VFV,ARRAY,nset
+VGET,TARR(1),1
+VGET,VMID(1),2
+VGET,WMID(1),3
+VGET,VQ1(1),4
+VGET,VQ3(1),5
+VGET,VFD(1),6
+VGET,VFV(1),7
+
+*CFOPEN,hist_mid,csv
+*VWRITE,'time','UY_mid','UZ_mid','UY_q1','UY_q3'
+(A10,',',A14,',',A14,',',A14,',',A14)
+*DO,i,1,nset
+    *IF,TARR(i),GE,t_skip,THEN
+        TT = TARR(i)
+        H1 = VMID(i)
+        H2 = WMID(i)
+        H3 = VQ1(i)
+        H4 = VQ3(i)
+        *VWRITE,TT,H1,H2,H3,H4
+        (F12.4,',',F14.7,',',F14.7,',',F14.7,',',F14.7)
+    *ENDIF
+*ENDDO
+*CFCLOS
+
+*CFOPEN,hist_cable,csv
+*VWRITE,'time','FD_W','FV_W'
+(A10,',',A14,',',A14)
+*DO,i,1,nset
+    *IF,TARR(i),GE,t_skip,THEN
+        TT = TARR(i)
+        C1 = VFD(i)
+        C2 = VFV(i)
+        *VWRITE,TT,C1,C2
+        (F12.4,',',E14.6,',',E14.6)
+    *ENDIF
+*ENDDO
+*CFCLOS
+
+*GET,UMYMAX,VARI,2,EXTREM,VMAX
+*GET,TMYMAX,VARI,2,EXTREM,TMAX
+*GET,UMZMAX,VARI,3,EXTREM,VMAX
+*GET,TMZMAX,VARI,3,EXTREM,TMAX
+
+FINISH
+
+! ============================================================================
+!  【九】后处理：图
+! ============================================================================
+*IF,DOFIG,EQ,1,THEN
+/SHOW,PNG,,,
+/GFILE,1600
+/GRAPHICS,POWER
+/AUTO,1
+
+! ---------- 缆索沿程包络数组 ----------
+NS = N/2
+*DIM,XC,ARRAY,NS
+*DIM,FDMAX,ARRAY,NS
+*DIM,FDMIN,ARRAY,NS
+*DIM,FVMAX,ARRAY,NS
+*DIM,FVMIN,ARRAY,NS
+*DO,i,1,NS
+    XC(i) = LS*(2*i-1)
+    p1 = 2*i-1
+    p2 = 2*i
+    FDMAX(i) = EF3MAX(p1)
+    *IF,EF3MAX(p2),GT,FDMAX(i),THEN
+        FDMAX(i) = EF3MAX(p2)
+    *ENDIF
+    FDMIN(i) = EF3MIN(p1)
+    *IF,EF3MIN(p2),LT,FDMIN(i),THEN
+        FDMIN(i) = EF3MIN(p2)
+    *ENDIF
+    FVMAX(i) = EF4MAX(p1)
+    *IF,EF4MAX(p2),GT,FVMAX(i),THEN
+        FVMAX(i) = EF4MAX(p2)
+    *ENDIF
+    FVMIN(i) = EF4MIN(p1)
+    *IF,EF4MIN(p2),LT,FVMIN(i),THEN
+        FVMIN(i) = EF4MIN(p2)
+    *ENDIF
+*ENDDO
+
+! ---------- 图1：跨中位移时程 ----------
+/POST26
+/AUTO,1
+/XRANGE,2.2,2.2+t_end
+/AXLAB,X,Time after wave start (s)
+/AXLAB,Y,Displacement (m)
+/TITLE,WH1 mid-span displacement history
+PLVAR,2,3
+*GET,UMYMAX,VARI,2,EXTREM,VMAX
+*GET,TMYMAX,VARI,2,EXTREM,TMAX
+*GET,UMZMAX,VARI,3,EXTREM,VMAX
+*GET,TMZMAX,VARI,3,EXTREM,TMAX
+
+! ---------- 图2：位移沿程包络 ----------
+/POST1
+ALLSEL,ALL
+/XRANGE
+/YRANGE
+/AXLAB,X,Position along tunnel (m)
+/AXLAB,Y,Envelope of displacement (m)
+/TITLE,WH1 UY envelope along tunnel
+*VPLOT,XN(1),UYMAX(1),UYMIN(1)
+/TITLE,WH1 UZ envelope along tunnel
+*VPLOT,XN(1),UZMAX(1),UZMIN(1)
+
+! ---------- 图4：弯矩沿程包络 ----------
+/YRANGE
+/AXLAB,Y,Bending moment (N.m)
+/TITLE,WH1 Mz envelope (about Z)
+*VPLOT,XE(1),EMZMAX(1),EMZMIN(1)
+/TITLE,WH1 My envelope (about Y)
+*VPLOT,XE(1),EMYMAX(1),EMYMIN(1)
+
+! ---------- 图6：剪力沿程包络 ----------
+/YRANGE
+/AXLAB,Y,Shear force (N)
+/TITLE,WH1 Qy envelope
+*VPLOT,XE(1),EQYMAX(1),EQYMIN(1)
+
+! ---------- 图7：缆索轴力沿程 ----------
+/YRANGE
+/AXLAB,Y,Cable force (N)
+/TITLE,WH1 cable force along tunnel
+*VPLOT,XC(1),FDMAX(1),FDMIN(1),FVMAX(1),FVMIN(1)
+
+
+
+ALLSEL,ALL
+FINISH

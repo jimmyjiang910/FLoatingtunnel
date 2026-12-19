@@ -1,0 +1,9 @@
+﻿Runs/
+__pycache__/
+*.rst
+*.rstp
+*.db
+*.dbb
+*.out
+*.err
+*.log
