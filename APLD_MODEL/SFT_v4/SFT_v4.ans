@@ -1,0 +1,437 @@
+! SFT_v4 | 按工况求解。由 run_sft_study.py 在独立工作目录准备 case_input.ans 和 wave.ans。
+! 单位 m, kg, s, N。X 纵向，Y 向上，Z 横向。各索一个 LINK180 单元。
+FINISH
+/CLEAR,NOSTART
+/INPUT,case_input,ans
+/INPUT,wave,ans
+/PREP7
+
+! ---------- 固定几何参数 ----------
+R1 = 6.5           ! 内半径 (m)
+R2 = 7.5           ! 外半径 (m)
+R3 = 0.1235        ! 第1类缆半径 (m)
+R4 = 0.1235        ! 第2类缆半径 (m)
+LS = 100           ! 管体节点间距 (m)
+! D0 由工况输入指定
+HT = 100           ! 水深 (m)
+HS = 40            ! 管体中心埋深 (m)
+
+! ---------- 常数 ----------
+PI        = 3.1415926
+rho_water = 1025
+g         = 9.81
+Cd        = 0.7
+Cm        = 1+CA
+rho_steel = 7937
+
+S1 = PI*(R2**2-R1**2)
+S2 = PI*R2**2
+S3 = PI*R3**2
+S4 = PI*R4**2
+N  = NINT(LT/LS)
+! 主线关键点 1 至 N+1，后续 6 组挂点和锚点采用独立编号区间。
+nbay = N/2
+kbase = MAX(100,N+1)
+*IF,ABS(N*LS-LT)+ABS(nbay-NINT(nbay)),GT,1E-7,THEN
+  /COM,ERROR: LT must be a positive multiple of 2*LS.
+  *ABORT
+*ENDIF
+
+! ---------- 波流参数 ----------
+omega      = 2*PI/Twave
+kwave      = omega**2/g
+att_exp    = EXP(kwave*(-HS))
+umax_surf  = PI*Hwave/Twave
+umax_tun   = umax_surf*att_exp
+amax_tun   = omega*umax_tun
+D_out      = 2*R2
+A_mor      = 0.5*Cd*rho_water*D_out
+B_mor      = Cm*rho_water*(PI*D_out**2/4)
+
+t_end = TPER*Twave
+dt    = Twave/DTDIV
+nstep = NINT(t_end/dt)
+
+! ============================================================================
+!  【二】几何建模
+! ============================================================================
+*AFUN,DEG
+LL = HT-HS-R2*cos(TH_3)
+offs1 = 0
+offs2 = 0
+*IF,TH_1,LT,90,THEN
+  offs1 = LL/TAN(TH_1)
+*ENDIF
+*IF,TH_2,LT,90,THEN
+  offs2 = LL/TAN(TH_2)
+*ENDIF
+
+! ---------- 管体 (BEAM188) ----------
+ET,1,BEAM188
+MP,EX,1,3.45e10
+MP,PRXY,1,0.2
+rho_pipe = rho_water*S2/(BWR*S1)
+MP,DENS,1,rho_pipe
+SECTYPE,1,BEAM,CTUBE,,0
+SECDATA,R1,R2,20
+
+*DO,i,1,N+1
+    K,i, LS*(i-1), -HS, 0
+*ENDDO
+*DO,i,1,N
+    L,i,i+1
+*ENDDO
+ALLSEL
+LATT,1,,1,,,,1
+LESIZE,ALL,,,D0
+LMESH,ALL
+
+! ---------- 刚臂 (BEAM188, 无质量) ----------
+ET,2,BEAM188
+MP,EX,2,3.45e13
+MP,PRXY,2,0.2
+MP,DENS,2,0
+SECTYPE,2,BEAM,CSOLID,,0
+SECDATA,0.1
+
+n_bent = 0
+*DO,i,1,N/2
+    K,i+1*kbase, LS*(2*i-1), -HS-R2*cos(TH_3),  R2*SIN(TH_3)
+    K,i+2*kbase, LS*(2*i-1), -HS-R2*cos(TH_3), -R2*SIN(TH_3)
+    n_bent = n_bent+1
+*ENDDO
+*DO,i,1,N/2
+    L,i+1*kbase,i+2*kbase
+*ENDDO
+LSEL,U,TYPE,,1
+LATT,2,,2,,,,2
+LESIZE,ALL,,,1
+LMESH,ALL
+
+! ---------- 第1类缆 (LINK180, 只受拉) ----------
+ET,3,LINK180
+MP,EX,3,2.10e11
+MP,PRXY,3,0.27
+MP,DENS,3,rho_steel
+SECTYPE,3,LINK
+SECDATA,S3
+SECCONTROL,,1
+
+*DO,i,1,N/2
+    K,i+10*kbase, LS*(2*i-1), -HT,  R2*SIN(TH_3)+offs1
+    K,i+20*kbase, LS*(2*i-1), -HT, -R2*SIN(TH_3)-offs1
+*ENDDO
+*DO,i,1,N/2
+    L,i+10*kbase,i+1*kbase
+    L,i+20*kbase,i+2*kbase
+*ENDDO
+ALLSEL
+LSEL,U,TYPE,,1,2
+LATT,3,,3,,,,3
+LESIZE,ALL,,,1
+LMESH,ALL
+
+! ---------- 第2类缆 (LINK180, 只受拉) ----------
+ET,4,LINK180
+MP,EX,4,2.10e11
+MP,PRXY,4,0.27
+MP,DENS,4,rho_steel
+SECTYPE,4,LINK
+SECDATA,S4
+SECCONTROL,,1
+
+*DO,i,1,N/2
+    K,i+30*kbase, LS*(2*i-1), -HT,  R2*SIN(TH_3)+offs2
+    K,i+40*kbase, LS*(2*i-1), -HT, -R2*SIN(TH_3)-offs2
+*ENDDO
+*DO,i,1,N/2
+    L,i+30*kbase,i+1*kbase
+    L,i+40*kbase,i+2*kbase
+*ENDDO
+ALLSEL
+LSEL,U,TYPE,,1,3
+LATT,4,,4,,,,4
+LESIZE,ALL,,,1
+LMESH,ALL
+
+! ---------- 边界条件 ----------
+KSEL,S,,,1
+KSEL,A,,,N+1
+NSLK
+D,ALL,ALL,0
+NSEL,S,LOC,Y,-HT-1,-HT+1
+D,ALL,ALL,0
+ALLSEL
+
+! ---------- 管体中心与刚臂刚性连接 (MPC184) ----------
+ET,5,MPC184
+KEYOPT,5,1,1
+KEYOPT,5,2,0
+TYPE,5
+MAT,2
+*DO,i,1,N/2
+    *GET,n_center,KP,2*i,ATTR,NODE
+    *GET,n_side1, KP,i+1*kbase,ATTR,NODE
+    *GET,n_side2, KP,i+2*kbase,ATTR,NODE
+    E,n_center,n_side1
+    E,n_center,n_side2
+*ENDDO
+ALLSEL,ALL
+
+! ============================================================================
+!  【三】荷载参数
+! ============================================================================
+W_pipe   = rho_pipe*g*S1*LT
+Fnet_N   = (BWR-1)*W_pipe
+Lc_1     = LL/SIN(TH_1)
+Lc_2     = LL/SIN(TH_2)
+Wc_sub   = (rho_steel-rho_water)*g*(2*S3*Lc_1+2*S4*Lc_2)*n_bent
+q_buoy   = (Fnet_N-Wc_sub)/LT
+q_buoy_static = q_buoy
+
+! 管体节点组件
+ESEL,S,TYPE,,1
+NSLE,S
+CM,TUNNEL_NODES,NODE
+*GET,Nnode_tunnel,NODE,0,COUNT
+Le_tunnel = LT/(Nnode_tunnel-1)
+
+! 中跨节点
+ALLSEL,ALL
+NSEL,S,LOC,X,LT/2-0.1,LT/2+0.1
+NSEL,R,LOC,Y,-HS-0.1,-HS+0.1
+NSEL,R,LOC,Z,-0.1,0.1
+*GET,N_MID,NODE,0,NUM,MIN
+CM,MID_NODE,NODE
+ALLSEL,ALL
+*IF,N_MID,LE,0,THEN
+    /COM,ERROR: No midspan node
+    *ABORT
+*ENDIF
+
+! ============================================================================
+!  【四】附加质量 (MASS21, 仅 Y/Z)
+! ============================================================================
+ET,6,MASS21
+m_add  = CA*rho_water*S2
+m_node = m_add*Le_tunnel
+R,6,0,m_node,m_node
+R,7,0,0.5*m_node,0.5*m_node
+
+TYPE,6
+MAT,1
+CMSEL,S,TUNNEL_NODES
+NSEL,U,LOC,X,-0.001,0.001
+NSEL,U,LOC,X,LT-0.001,LT+0.001
+REAL,6
+*GET,nmin,NODE,0,NUM,MIN
+*GET,nmax,NODE,0,NUM,MAX
+*DO,nd,nmin,nmax
+    *IF,NSEL(nd),EQ,1,THEN
+        E,nd
+    *ENDIF
+*ENDDO
+
+CMSEL,S,TUNNEL_NODES
+NSEL,R,LOC,X,-0.001,0.001
+NSEL,A,LOC,X,LT-0.001,LT+0.001
+REAL,7
+*GET,nmin,NODE,0,NUM,MIN
+*GET,nmax,NODE,0,NUM,MAX
+*DO,nd,nmin,nmax
+    *IF,NSEL(nd),EQ,1,THEN
+        E,nd
+    *ENDIF
+*ENDDO
+ALLSEL,ALL
+
+! ============================================================================
+!  【五】静力平衡
+! ============================================================================
+/SOLU
+/COM,SFT_PHASE_STATIC
+ANTYPE,STATIC
+NLGEOM,ON
+KBC,0
+AUTOTS,ON
+NSUBST,20,100,1
+TIME,1.0
+RESCONTROL,DEFINE,LAST,LAST
+OUTRES,ALL,LAST
+ALLSEL,ALL
+FDELE,ALL,ALL
+
+CMSEL,S,TUNNEL_NODES
+NSEL,U,LOC,X,-0.001,0.001
+NSEL,U,LOC,X,LT-0.001,LT+0.001
+F,ALL,FY,q_buoy*Le_tunnel
+
+CMSEL,S,TUNNEL_NODES
+NSEL,R,LOC,X,-0.001,0.001
+F,ALL,FY,0.5*q_buoy*Le_tunnel
+
+CMSEL,S,TUNNEL_NODES
+NSEL,R,LOC,X,LT-0.001,LT+0.001
+F,ALL,FY,0.5*q_buoy*Le_tunnel
+
+ALLSEL,ALL
+SOLVE
+FINISH
+
+/POST1
+SET,LAST
+ALLSEL,ALL
+*GET,UY_MID_ST,NODE,N_MID,U,Y
+*GET,UZ_MID_ST,NODE,N_MID,U,Z
+FINISH
+
+! ============================================================================
+!  【六】预应力模态 + 瑞利阻尼
+! ============================================================================
+/SOLU
+/COM,SFT_PHASE_MODAL
+ANTYPE,STATIC,RESTART,,,PERTURB
+PERTURB,MODAL,,,PARKEEP
+SOLVE,ELFORM
+MODOPT,LANB,NMODE
+MXPAND,NMODE,,,YES
+OUTRES,ALL,ALL
+SOLVE
+
+*DIM,freq_hz,ARRAY,NMODE
+*DO,im,1,NMODE
+    *GET,freq_hz(im),MODE,im,FREQ
+*ENDDO
+
+fw      = 1/Twave
+ww      = 2*PI*fw
+w1      = 2*PI*freq_hz(1)
+
+*IF,ww,LT,w1,THEN
+    w_lo = ww
+*ELSE
+    w_lo = w1
+*ENDIF
+
+f_hi = 5*fw
+mode_hi = 1
+*DO,im,1,NMODE
+    *IF,freq_hz(im),LE,f_hi,THEN
+        mode_hi = im
+    *ENDIF
+*ENDDO
+*IF,freq_hz(1),GT,f_hi,THEN
+    w_hi = w1
+*ELSE
+    w_hi = 2*PI*freq_hz(mode_hi)
+*ENDIF
+*IF,w_hi,LE,w_lo,THEN
+    w_hi = 2*PI*freq_hz(NMODE)
+*ENDIF
+
+alpha_ray = 2*XI*w_lo*w_hi/(w_lo+w_hi)
+beta_ray  = 2*XI/(w_lo+w_hi)
+xi_wave   = alpha_ray/(2*ww)+beta_ray*ww/2
+FINISH
+
+! ============================================================================
+!  【七】瞬态分析
+! ============================================================================
+/SOLU
+/COM,SFT_PHASE_TRANSIENT
+ANTYPE,TRANS
+TRNOPT,FULL
+NLGEOM,ON
+KBC,0
+
+TIMINT,OFF
+ALPHAD,0
+BETAD,0
+ALLSEL,ALL
+FDELE,ALL,ALL
+
+CMSEL,S,TUNNEL_NODES
+NSEL,U,LOC,X,-0.001,0.001
+NSEL,U,LOC,X,LT-0.001,LT+0.001
+F,ALL,FY,q_buoy*Le_tunnel
+CMSEL,S,TUNNEL_NODES
+NSEL,R,LOC,X,-0.001,0.001
+F,ALL,FY,0.5*q_buoy*Le_tunnel
+CMSEL,S,TUNNEL_NODES
+NSEL,R,LOC,X,LT-0.001,LT+0.001
+F,ALL,FY,0.5*q_buoy*Le_tunnel
+ALLSEL,ALL
+
+KBC,0
+t_static_ramp=2.1
+t_static_hold=0.1
+t_dyn0=t_static_ramp+t_static_hold
+TIME,t_static_ramp
+AUTOTS,ON
+NSUBST,20,100,1
+OUTRES,ERASE
+OUTRES,ALL,LAST
+SOLVE
+
+KBC,1
+AUTOTS,OFF
+TIME,t_dyn0
+NSUBST,2,2,2
+SOLVE
+
+TIMINT,ON
+KBC,0
+ALPHAD,alpha_ray
+BETAD,beta_ray
+AUTOTS,ON
+DELTIM,dt,dt/10,dt,OFF
+OUTRES,ALL,ALL
+
+! 波浪力时间表
+*AFUN,RAD
+*DIM,time_arr,ARRAY,nstep
+*DIM,FY_arr,ARRAY,nstep
+*DIM,FZ_arr,ARRAY,nstep
+*DO,i,1,nstep
+    t = i*dt
+    time_arr(i) = t
+    ph = omega*t
+    vz = umax_tun*COS(ph)+Uc
+    ! FULL02 相位约定，流体加速度等于对应速度的时间导数。
+    vy = -umax_tun*SIN(ph)
+    az = -omega*umax_tun*SIN(ph)
+    ay = -omega*umax_tun*COS(ph)
+    vn = SQRT(vy**2+vz**2)
+    FZ_arr(i) = A_mor*vn*vz + B_mor*az
+    FY_arr(i) = A_mor*vn*vy + B_mor*ay
+*ENDDO
+
+*DO,it,1,nstep
+    TIME,t_dyn0+time_arr(it)
+    qz = FZ_arr(it)
+    qy = q_buoy + FY_arr(it)
+
+    CMSEL,S,TUNNEL_NODES
+    NSEL,U,LOC,X,-0.001,0.001
+    NSEL,U,LOC,X,LT-0.001,LT+0.001
+    F,ALL,FZ,qz*Le_tunnel
+    F,ALL,FY,qy*Le_tunnel
+
+    CMSEL,S,TUNNEL_NODES
+    NSEL,R,LOC,X,-0.001,0.001
+    F,ALL,FZ,0.5*qz*Le_tunnel
+    F,ALL,FY,0.5*qy*Le_tunnel
+
+    CMSEL,S,TUNNEL_NODES
+    NSEL,R,LOC,X,LT-0.001,LT+0.001
+    F,ALL,FZ,0.5*qz*Le_tunnel
+    F,ALL,FY,0.5*qy*Le_tunnel
+
+    ALLSEL,ALL
+    SOLVE
+*ENDDO
+FINISH
+SAVE,%case_id%,db
+PARSAV,ALL,%case_id%,parm
+/COM,SFT_STAGE_COMPLETE
+/EXIT,NOSAVE

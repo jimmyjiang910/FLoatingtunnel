@@ -1,0 +1,11 @@
+# SFT_v4 local environments and runtime files
+/.venv-sft/
+/APLD_MODEL/SFT_v4/__pycache__/
+/SFT_runs/
+/OUTPUT/
+/PRESENTATION_OUTPUT/
+
+# Local distribution archives
+/SFT_v4*.zip
+/SFT_v4*.7z
+/SFT_v4*.rar

@@ -1,0 +1,5 @@
+# Direct dependencies from the WH1 run on Windows x64 / CPython 3.13.
+numpy==2.5.4
+pandas==3.0.6
+matplotlib==3.11.2
+ansys-mapdl-reader==0.56.0

@@ -1,0 +1,152 @@
+! SFT_v4 独立后处理。先恢复同一工况的 DB，指定 PP_RST、t_dyn0、PP_DIR。
+! 通过结果集号遍历所有实存子步。只提取一次，再由 post.py 生成筛选和论文两套表。
+FINISH
+/POST1
+FILE,%PP_RST%,rst
+RSYS,0
+CSYS,0
+ALLSEL,ALL
+SET,LAST
+*GET,nsave,ACTIVE,0,SET,NSET
+*GET,revnum,ACTIVE,0,REV
+*DIM,tsave,ARRAY,nsave
+*CFOPEN,%PP_DIR%/times,dat
+*DO,si,1,nsave
+  SET,,,,,,,si
+  *GET,tsave(si),ACTIVE,0,SET,TIME
+  *VLEN,1
+  *VWRITE,tsave(si)
+(E24.16)
+*ENDDO
+*CFCLOS
+! 保留真实编号和左右侧坐标，单独记录各梁的 I/J 节点号。
+ALLSEL,ALL
+ESEL,S,TYPE,,1
+NSLE,S
+*GET,nn,NODE,0,COUNT
+*GET,nb,ELEM,0,COUNT
+*GET,nlo,NODE,0,NUM,MIN
+*GET,nhi,NODE,0,NUM,MAX
+*GET,blo,ELEM,0,NUM,MIN
+*GET,bhi,ELEM,0,NUM,MAX
+*DIM,nmap,ARRAY,nn,4
+*DIM,bmap,ARRAY,nb,3
+*DIM,npos,ARRAY,nn
+*DIM,bpos,ARRAY,nb
+nid=0
+*DO,ii,1,nn
+  nid=NDNEXT(nid)
+  nmap(ii,1)=nid
+  npos(ii)=nid-nlo+1
+  nmap(ii,2)=NX(nid)
+  nmap(ii,3)=NY(nid)
+  nmap(ii,4)=NZ(nid)
+*ENDDO
+eid=0
+*DO,ii,1,nb
+  eid=ELNEXT(eid)
+  bmap(ii,1)=eid
+  bpos(ii)=eid-blo+1
+  *GET,bmap(ii,2),ELEM,eid,NODE,1
+  *GET,bmap(ii,3),ELEM,eid,NODE,2
+*ENDDO
+ALLSEL,ALL
+ESEL,S,TYPE,,3,4
+*GET,nc,ELEM,0,COUNT
+*GET,clo,ELEM,0,NUM,MIN
+*GET,chi,ELEM,0,NUM,MAX
+*DIM,cmap,ARRAY,nc,5
+*DIM,cpos,ARRAY,nc
+eid=0
+*DO,ii,1,nc
+  eid=ELNEXT(eid)
+  cmap(ii,1)=eid
+  cpos(ii)=eid-clo+1
+  *GET,cmap(ii,2),ELEM,eid,ATTR,TYPE
+  *GET,cmap(ii,3),ELEM,eid,CENT,X
+  *GET,cmap(ii,4),ELEM,eid,CENT,Y
+  *GET,cmap(ii,5),ELEM,eid,CENT,Z
+*ENDDO
+*CFOPEN,%PP_DIR%/nodes,dat
+*VWRITE,nmap(1,1),nmap(1,2),nmap(1,3),nmap(1,4)
+(4E24.16)
+*CFCLOS
+*CFOPEN,%PP_DIR%/beams,dat
+*VWRITE,bmap(1,1),bmap(1,2),bmap(1,3)
+(3E24.16)
+*CFCLOS
+*CFOPEN,%PP_DIR%/cables,dat
+*VWRITE,cmap(1,1),cmap(1,2),cmap(1,3),cmap(1,4),cmap(1,5)
+(5E24.16)
+*CFCLOS
+ALLSEL,ALL
+*DIM,nscr,ARRAY,nhi-nlo+1
+*DIM,bscr,ARRAY,bhi-blo+1
+*DIM,cscr,ARRAY,chi-clo+1
+*DIM,nres,ARRAY,nn,5
+*DIM,bres,ARRAY,nb,8
+*DIM,cres,ARRAY,nc
+! 各时刻依次输出节点 5 列，梁 4+4 列，索 1 列。基准态加速度为零。
+*CFOPEN,%PP_DIR%/fields,dat
+*DO,si,1,nsave
+  *IF,tsave(si),LT,t_dyn0-1E-7,THEN
+    *CYCLE
+  *ENDIF
+  SET,,,,,,,si
+  ALLSEL,ALL
+  *VGET,nscr(1),NODE,nlo,U,Y
+  *VOPER,nres(1,1),nscr(1),GATH,npos(1)
+  *VGET,nscr(1),NODE,nlo,U,Z
+  *VOPER,nres(1,2),nscr(1),GATH,npos(1)
+  *VGET,nscr(1),NODE,nlo,ROT,X
+  *VOPER,nres(1,3),nscr(1),GATH,npos(1)
+  *IF,tsave(si),GT,t_dyn0+1E-7,THEN
+    *VGET,nscr(1),NODE,nlo,A,Y
+    *VOPER,nres(1,4),nscr(1),GATH,npos(1)
+    *VGET,nscr(1),NODE,nlo,A,Z
+    *VOPER,nres(1,5),nscr(1),GATH,npos(1)
+  *ENDIF
+  ESEL,S,TYPE,,1
+  ETABLE,ERAS
+  ETABLE,MYI,SMISC,2
+  ETABLE,MZI,SMISC,3
+  ETABLE,MYJ,SMISC,15
+  ETABLE,MZJ,SMISC,16
+  ETABLE,QYI,SMISC,6
+  ETABLE,QZI,SMISC,5
+  ETABLE,AXI,SMISC,1
+  ETABLE,MXI,SMISC,4
+  *VGET,bscr(1),ELEM,blo,ETAB,MYI
+  *VOPER,bres(1,1),bscr(1),GATH,bpos(1)
+  *VGET,bscr(1),ELEM,blo,ETAB,MZI
+  *VOPER,bres(1,2),bscr(1),GATH,bpos(1)
+  *VGET,bscr(1),ELEM,blo,ETAB,MYJ
+  *VOPER,bres(1,3),bscr(1),GATH,bpos(1)
+  *VGET,bscr(1),ELEM,blo,ETAB,MZJ
+  *VOPER,bres(1,4),bscr(1),GATH,bpos(1)
+  *VGET,bscr(1),ELEM,blo,ETAB,QYI
+  *VOPER,bres(1,5),bscr(1),GATH,bpos(1)
+  *VGET,bscr(1),ELEM,blo,ETAB,QZI
+  *VOPER,bres(1,6),bscr(1),GATH,bpos(1)
+  *VGET,bscr(1),ELEM,blo,ETAB,AXI
+  *VOPER,bres(1,7),bscr(1),GATH,bpos(1)
+  *VGET,bscr(1),ELEM,blo,ETAB,MXI
+  *VOPER,bres(1,8),bscr(1),GATH,bpos(1)
+  ESEL,S,TYPE,,3,4
+  ETABLE,ERAS
+  ETABLE,TENSION,SMISC,1
+  *VGET,cscr(1),ELEM,clo,ETAB,TENSION
+  *VOPER,cres(1),cscr(1),GATH,cpos(1)
+  *VWRITE,nres(1,1),nres(1,2),nres(1,3),nres(1,4),nres(1,5)
+(5E24.16)
+  *VWRITE,bres(1,1),bres(1,2),bres(1,3),bres(1,4)
+(4E24.16)
+  *VWRITE,bres(1,5),bres(1,6),bres(1,7),bres(1,8)
+(4E24.16)
+  *VWRITE,cres(1)
+(E24.16)
+*ENDDO
+*CFCLOS
+ALLSEL,ALL
+FINISH
+/COM,SFT_STAGE_COMPLETE
